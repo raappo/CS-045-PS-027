@@ -1,0 +1,72 @@
+[
+  {
+    "merchant_id": "M01",
+    "business_name": "Kaveri Supermart Pvt Ltd",
+    "business_age_months": 36,
+    "primary_aggregator": "RAZORPAY_UPI",
+    "secondary_aggregator": "PINE_POS"
+  },
+  {
+    "merchant_id": "M02",
+    "business_name": "Deccan Spice Kitchens",
+    "business_age_months": 28,
+    "primary_aggregator": "PAYTM_UPI",
+    "secondary_aggregator": "HDFC_POS"
+  },
+  {
+    "merchant_id": "M03",
+    "business_name": "Malabar Handloom & Textiles",
+    "business_age_months": 42,
+    "primary_aggregator": "CASHFREE_UPI",
+    "secondary_aggregator": "ICICI_POS"
+  },
+  {
+    "merchant_id": "M04",
+    "business_name": "Nandi Auto Spares & Service",
+    "business_age_months": 30,
+    "primary_aggregator": "PHONEPE_PG",
+    "secondary_aggregator": "AXIS_POS"
+  },
+  {
+    "merchant_id": "M05",
+    "business_name": "Vembanad Coastal Exports",
+    "business_age_months": 24,
+    "primary_aggregator": "RAZORPAY_UPI",
+    "secondary_aggregator": "SBI_POS"
+  },
+  {
+    "merchant_id": "M06",
+    "business_name": "Kovai Precision Toolings",
+    "business_age_months": 19,
+    "primary_aggregator": "PAYU_UPI",
+    "secondary_aggregator": "KOTAK_POS"
+  },
+  {
+    "merchant_id": "M07",
+    "business_name": "Bengaluru Artisanal Cloud Bakery",
+    "business_age_months": 22,
+    "primary_aggregator": "RAZORPAY_UPI",
+    "secondary_aggregator": "PINE_POS"
+  },
+  {
+    "merchant_id": "M08",
+    "business_name": "Coimbatore Tex & Apparel Mills",
+    "business_age_months": 60,
+    "primary_aggregator": "CASHFREE_UPI",
+    "secondary_aggregator": "HDFC_POS"
+  },
+  {
+    "merchant_id": "M09",
+    "business_name": "Trichy Digital Mobile Hub",
+    "business_age_months": 18,
+    "primary_aggregator": "PHONEPE_PG",
+    "secondary_aggregator": "ICICI_POS"
+  },
+  {
+    "merchant_id": "M10",
+    "business_name": "Salem Heritage Crafts",
+    "business_age_months": 15,
+    "primary_aggregator": "PAYTM_UPI",
+    "secondary_aggregator": "AXIS_POS"
+  }
+]
