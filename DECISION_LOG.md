@@ -16,3 +16,5 @@
 14. **DL-14:** Applied the `50%` uncollected factor discount strictly for `day_index < 90` and `25%` for `day_index >= 90` so an early payoff on exact Day 90 receives the `25%` discount.
 15. **DL-15:** Allowed renewals at `collected >= 0.60 * cap` (inclusive) when status is `ACTIVE` (not `WATCH`/`DEFAULT`), netting the exact remaining balance at `0%` discount against the new gross advance.
 16. **DL-16:** Implemented multi-aggregator priority split sweeps (optional stretch goal) so primary UPI/PG payouts are swept before secondary card aggregator payouts up to the daily sweep cap.
+17. **DL-17:** Added defensive line-level validation in `src/main.py` and `load_daily_events()` so malformed command arguments, unknown merchant IDs, or lifecycle operations on unaccepted facilities log explicit `ERROR [Line N]` messages without halting batch execution.
+18. **DL-18:** Implemented the second optional stretch goal (`compute_seasonality_index` bounded to `[0.50, 1.50]`) so prior-year seasonal spikes shorten expected repayment term while defaulting to `1.00` when prior-year data is omitted.

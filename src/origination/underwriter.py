@@ -1,5 +1,6 @@
 """
-Underwriting engine implementing BR-01 through BR-05 (and BR-11 refinance cap).
+Underwriting engine implementing BR-01 through BR-05, BR-11 refinance cap,
+and Stretch Goal 2 (seasonality adjustment using same-month prior-year settlements).
 Owner: Aditya V J (2460311)
 """
 
@@ -34,6 +35,21 @@ class UnderwritingEngine:
         std_dev = variance.sqrt()
         cv = std_dev / mean
         return cv.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+
+    @staticmethod
+    def compute_seasonality_index(
+        same_month_prior_year: Decimal,
+        prior_year_monthly_avg: Decimal,
+    ) -> Decimal:
+        """
+        Stretch Goal 2: Compute seasonal adjustment factor from same-month prior-year
+        settlements relative to prior-year monthly average (bounded to [0.50, 1.50]).
+        """
+        if prior_year_monthly_avg <= ZERO or same_month_prior_year <= ZERO:
+            return Decimal("1.0000")
+        raw_idx = same_month_prior_year / prior_year_monthly_avg
+        clamped = max(Decimal("0.5000"), min(Decimal("1.5000"), raw_idx))
+        return clamped.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
 
     def check_eligibility(self, merchant: Merchant) -> List[str]:
         """BR-01: Validate history length, monthly average, single-month floor, and business age."""
@@ -94,18 +110,20 @@ class UnderwritingEngine:
         advance: Decimal,
         factor_rate: Decimal,
         avg_daily_settlement: Decimal,
+        seasonality_index: Decimal = Decimal("1.00"),
     ) -> Tuple[Decimal, Decimal, Decimal, int]:
         """
         BR-04: Start at 12% holdback; keep expected term within [120, 270] days by stepping
         holdback in 1% increments within [8%, 20%], then reducing advance if still outside.
-        Returns: (adjusted_advance, repayment_cap, final_holdback_pct, expected_term_days)
+        Applies optional prior-year seasonality index to expected daily collections.
         """
-        if avg_daily_settlement <= ZERO:
-            raise ValueError("Average daily settlement must be positive to compute expected term.")
+        effective_daily = avg_daily_settlement * seasonality_index
+        if effective_daily <= ZERO:
+            raise ValueError("Effective daily settlement must be positive to compute expected term.")
 
         def calc_exact_term(adv: Decimal, hb: Decimal) -> Decimal:
             cap = money(adv * factor_rate)
-            return cap / (hb * avg_daily_settlement)
+            return cap / (hb * effective_daily)
 
         holdback = RC.DEFAULT_HOLDBACK
         exact_term = calc_exact_term(advance, holdback)
@@ -179,6 +197,7 @@ class UnderwritingEngine:
             advance=sized_advance,
             factor_rate=factor,
             avg_daily_settlement=merchant.avg_daily_settlement(),
+            seasonality_index=merchant.prior_year_seasonal_index,
         )
         orig_fee, gst, net_disbursed, apr_pct = self.compute_fees_and_apr(
             advance=final_advance,
@@ -187,6 +206,8 @@ class UnderwritingEngine:
         )
 
         rules = ["BR-01", "BR-02", "BR-03", "BR-04", "BR-05"]
+        if merchant.prior_year_seasonal_index != Decimal("1.00"):
+            rules.append("STRETCH-SEASONALITY")
         if is_refinance:
             rules.append("BR-11")
 

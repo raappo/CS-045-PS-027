@@ -122,6 +122,7 @@ class Merchant:
     primary_aggregator: str = "UPI_PG"
     secondary_aggregator: str = "CARD_POS"
     history: List[HistoricalSettlement] = field(default_factory=list)
+    prior_year_seasonal_index: Decimal = Decimal("1.00")
 
     def monthly_totals(self) -> List[Decimal]:
         """Return ordered totals for months 1..6."""
