@@ -1,5 +1,5 @@
 """
-Command-file driven CLI entrypoint for PS-027 MCA & RBF Engine.
+Command-file driven CLI entrypoint for PS-027 MCA & RBF Engine with strict input & command validation.
 Owner: Adona Mariya Salu (2460313)
 """
 
@@ -8,12 +8,12 @@ from __future__ import annotations
 import argparse
 import csv
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Dict, List
 
 from src.models import DailySettlementEvent, LoanAccount, OfferSheet, money
-from src.origination.ingestor import load_merchants
+from src.origination.ingestor import IngestionError, load_merchants
 from src.origination.offer import format_offer_sheet
 from src.origination.underwriter import UnderwritingEngine
 from src.reports import (
@@ -27,21 +27,41 @@ from src.servicing.lifecycle import LifecycleEngine
 
 
 def load_daily_events(events_path: str | Path) -> Dict[str, List[DailySettlementEvent]]:
-    """Load post-disbursal daily settlement events grouped by merchant_id."""
+    """Load and validate post-disbursal daily settlement events grouped by merchant_id."""
+    e_path = Path(events_path)
+    if not e_path.exists():
+        raise IngestionError(f"Daily events file not found: {e_path}")
+
     events_by_merchant: Dict[str, List[DailySettlementEvent]] = {}
-    with Path(events_path).open("r", encoding="utf-8", newline="") as f:
+    with e_path.open("r", encoding="utf-8", newline="") as f:
         reader = csv.DictReader(f)
-        for row in reader:
+        required_cols = {"merchant_id", "day_index", "event_date", "net_settlement"}
+        if not reader.fieldnames or not required_cols.issubset(set(reader.fieldnames)):
+            raise IngestionError(f"Daily events CSV missing required columns: {required_cols}")
+
+        for line_no, row in enumerate(reader, start=2):
             mid = row["merchant_id"].strip()
-            p_raw = row.get("primary_net", "").strip()
-            s_raw = row.get("secondary_net", "").strip()
+            try:
+                day_idx = int(row["day_index"])
+                ev_date = date.fromisoformat(row["event_date"].strip())
+                net_amt = money(Decimal(row["net_settlement"].strip()))
+                p_raw = row.get("primary_net", "").strip()
+                s_raw = row.get("secondary_net", "").strip()
+                p_net = money(Decimal(p_raw)) if p_raw else None
+                s_net = money(Decimal(s_raw)) if s_raw else None
+            except (ValueError, InvalidOperation) as exc:
+                raise IngestionError(f"Invalid row at line {line_no} in {e_path}: {exc}") from exc
+
+            if day_idx < 1:
+                raise IngestionError(f"Invalid day_index {day_idx} at line {line_no} in {e_path}")
+
             evt = DailySettlementEvent(
                 merchant_id=mid,
-                day_index=int(row["day_index"]),
-                event_date=date.fromisoformat(row["event_date"].strip()),
-                net_settlement=money(Decimal(row["net_settlement"].strip())),
-                primary_net=money(Decimal(p_raw)) if p_raw else None,
-                secondary_net=money(Decimal(s_raw)) if s_raw else None,
+                day_index=day_idx,
+                event_date=ev_date,
+                net_settlement=net_amt,
+                primary_net=p_net,
+                secondary_net=s_net,
                 is_bank_holiday=row.get("is_bank_holiday", "false").strip().lower() == "true",
                 mandate_debit_success=row.get("mandate_debit_success", "true").strip().lower() != "false",
             )
@@ -60,6 +80,10 @@ def run_simulation(
     output_dir: str | Path,
 ) -> List[str]:
     """Execute underwriting, daily sweeps, and command-file events end-to-end."""
+    c_path = Path(commands_path)
+    if not c_path.exists():
+        raise IngestionError(f"Command file not found: {c_path}")
+
     out_root = Path(output_dir)
     out_root.mkdir(parents=True, exist_ok=True)
 
@@ -95,8 +119,8 @@ def run_simulation(
         offer_texts.append(format_offer_sheet(offer))
     (out_root / "offer_sheets.txt").write_text("\n\n".join(offer_texts), encoding="utf-8")
 
-    # Step 2: Execute command file
-    for raw_line in Path(commands_path).read_text(encoding="utf-8").splitlines():
+    # Step 2: Execute command file with defensive validation
+    for line_no, raw_line in enumerate(c_path.read_text(encoding="utf-8").splitlines(), start=1):
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
@@ -104,83 +128,119 @@ def run_simulation(
         parts = [p.strip() for p in line.split("|")]
         cmd = parts[0].upper()
 
-        if cmd == "ACCEPT":
-            # ACCEPT | merchant_id | loan_id | disbursal_date
-            mid, loan_id, d_str = parts[1], parts[2], parts[3]
-            offer = offers[mid]
-            if offer.eligible:
-                loan = create_loan_from_offer(loan_id, offer, date.fromisoformat(d_str))
-                active_loans[mid] = loan
-                all_loans.append(loan)
-                logs.append(f"ACCEPT: Disbursed {loan_id} to {mid} (Net Rs {loan.net_disbursed:,.2f})")
-            else:
-                logs.append(f"ACCEPT_SKIPPED: {mid} is ineligible.")
+        try:
+            if cmd == "ACCEPT":
+                if len(parts) < 4:
+                    logs.append(f"ERROR [Line {line_no}]: ACCEPT requires 4 fields (ACCEPT | merchant_id | loan_id | date).")
+                    continue
+                mid, loan_id, d_str = parts[1], parts[2], parts[3]
+                if mid not in offers:
+                    logs.append(f"ERROR [Line {line_no}]: Unknown merchant_id '{mid}'.")
+                    continue
+                offer = offers[mid]
+                if offer.eligible:
+                    loan = create_loan_from_offer(loan_id, offer, date.fromisoformat(d_str))
+                    active_loans[mid] = loan
+                    all_loans.append(loan)
+                    logs.append(f"ACCEPT: Disbursed {loan_id} to {mid} (Net Rs {loan.net_disbursed:,.2f})")
+                else:
+                    logs.append(f"ACCEPT_SKIPPED: {mid} is ineligible.")
 
-        elif cmd == "RUN_TO_DAY":
-            # RUN_TO_DAY | merchant_id | day_index
-            mid, target_day = parts[1], int(parts[2])
-            advance_merchant_until_day(mid, target_day)
-            logs.append(f"RUN_TO_DAY: {mid} simulated through day {target_day}.")
-
-        elif cmd == "RUN_ALL_TO_DAY":
-            # RUN_ALL_TO_DAY | day_index
-            target_day = int(parts[1])
-            for mid in sorted(active_loans.keys()):
+            elif cmd == "RUN_TO_DAY":
+                if len(parts) < 3:
+                    logs.append(f"ERROR [Line {line_no}]: RUN_TO_DAY requires 3 fields.")
+                    continue
+                mid, target_day = parts[1], int(parts[2])
+                if mid not in merchants:
+                    logs.append(f"ERROR [Line {line_no}]: Unknown merchant_id '{mid}'.")
+                    continue
+                if mid not in active_loans:
+                    logs.append(f"ERROR [Line {line_no}]: No active loan disbursed for '{mid}'.")
+                    continue
                 advance_merchant_until_day(mid, target_day)
-            logs.append(f"RUN_ALL_TO_DAY: All active facilities simulated through day {target_day}.")
+                logs.append(f"RUN_TO_DAY: {mid} simulated through day {target_day}.")
 
-        elif cmd == "EARLY_PAYOFF":
-            # EARLY_PAYOFF | merchant_id | day_index
-            mid, day_idx = parts[1], int(parts[2])
-            advance_merchant_until_day(mid, day_idx - 1)
-            loan = active_loans[mid]
-            quote = lifecycle.execute_early_payoff(loan, day_idx)
-            logs.append(
-                f"EARLY_PAYOFF: {loan.loan_id} ({mid}) settled on day {day_idx} for Rs {quote.net_payoff_amount:,.2f} "
-                f"(discount Rs {quote.discount_amount:,.2f})."
-            )
+            elif cmd == "RUN_ALL_TO_DAY":
+                if len(parts) < 2:
+                    logs.append(f"ERROR [Line {line_no}]: RUN_ALL_TO_DAY requires day_index.")
+                    continue
+                target_day = int(parts[1])
+                for mid in sorted(active_loans.keys()):
+                    advance_merchant_until_day(mid, target_day)
+                logs.append(f"RUN_ALL_TO_DAY: All active facilities simulated through day {target_day}.")
 
-        elif cmd == "RENEW":
-            # RENEW | merchant_id | day_index | new_loan_id | renewal_date
-            mid, day_idx, new_loan_id, r_date = parts[1], int(parts[2]), parts[3], parts[4]
-            advance_merchant_until_day(mid, day_idx)
-            res = lifecycle.process_renewal(active_loans[mid], merchants[mid], new_loan_id, date.fromisoformat(r_date))
-            if res.approved and res.new_loan:
-                active_loans[mid] = res.new_loan
-                all_loans.append(res.new_loan)
+            elif cmd == "EARLY_PAYOFF":
+                if len(parts) < 3:
+                    logs.append(f"ERROR [Line {line_no}]: EARLY_PAYOFF requires 3 fields.")
+                    continue
+                mid, day_idx = parts[1], int(parts[2])
+                if mid not in active_loans:
+                    logs.append(f"ERROR [Line {line_no}]: No active loan found for EARLY_PAYOFF on '{mid}'.")
+                    continue
+                advance_merchant_until_day(mid, day_idx - 1)
+                loan = active_loans[mid]
+                quote = lifecycle.execute_early_payoff(loan, day_idx)
                 logs.append(
-                    f"RENEW_APPROVED: {mid} -> {new_loan_id}, netted Rs {res.old_balance_netted:,.2f}, "
-                    f"net cash Rs {res.net_cash_to_merchant:,.2f}."
+                    f"EARLY_PAYOFF: {loan.loan_id} ({mid}) settled on day {day_idx} for Rs {quote.net_payoff_amount:,.2f} "
+                    f"(discount Rs {quote.discount_amount:,.2f})."
                 )
-            else:
-                logs.append(f"RENEW_DECLINED: {mid} -> {res.reason}")
 
-        elif cmd == "REFINANCE":
-            # REFINANCE | merchant_id | new_loan_id | disbursal_date | has_payoff_letter | external_payoff
-            mid, new_loan_id, d_str, has_ltr, ext_amt = (
-                parts[1], parts[2], parts[3], parts[4].lower() == "true", Decimal(parts[5])
-            )
-            res = lifecycle.process_refinance(
-                merchants[mid], new_loan_id, date.fromisoformat(d_str), has_ltr, ext_amt
-            )
-            if res.approved and res.new_loan:
-                active_loans[mid] = res.new_loan
-                all_loans.append(res.new_loan)
-                logs.append(
-                    f"REFINANCE_APPROVED: {mid} -> {new_loan_id}, external payoff Rs {res.old_balance_netted:,.2f}, "
-                    f"net cash Rs {res.net_cash_to_merchant:,.2f}."
+            elif cmd == "RENEW":
+                if len(parts) < 5:
+                    logs.append(f"ERROR [Line {line_no}]: RENEW requires 5 fields.")
+                    continue
+                mid, day_idx, new_loan_id, r_date = parts[1], int(parts[2]), parts[3], parts[4]
+                if mid not in active_loans:
+                    logs.append(f"ERROR [Line {line_no}]: No active loan found for RENEW on '{mid}'.")
+                    continue
+                advance_merchant_until_day(mid, day_idx)
+                res = lifecycle.process_renewal(active_loans[mid], merchants[mid], new_loan_id, date.fromisoformat(r_date))
+                if res.approved and res.new_loan:
+                    active_loans[mid] = res.new_loan
+                    all_loans.append(res.new_loan)
+                    logs.append(
+                        f"RENEW_APPROVED: {mid} -> {new_loan_id}, netted Rs {res.old_balance_netted:,.2f}, "
+                        f"net cash Rs {res.net_cash_to_merchant:,.2f}."
+                    )
+                else:
+                    logs.append(f"RENEW_DECLINED: {mid} -> {res.reason}")
+
+            elif cmd == "REFINANCE":
+                if len(parts) < 6:
+                    logs.append(f"ERROR [Line {line_no}]: REFINANCE requires 6 fields.")
+                    continue
+                mid, new_loan_id, d_str, has_ltr, ext_amt = (
+                    parts[1], parts[2], parts[3], parts[4].lower() == "true", Decimal(parts[5])
                 )
-            else:
-                logs.append(f"REFINANCE_DECLINED: {mid} -> {res.reason}")
+                if mid not in merchants:
+                    logs.append(f"ERROR [Line {line_no}]: Unknown merchant_id '{mid}' for REFINANCE.")
+                    continue
+                res = lifecycle.process_refinance(
+                    merchants[mid], new_loan_id, date.fromisoformat(d_str), has_ltr, ext_amt
+                )
+                if res.approved and res.new_loan:
+                    active_loans[mid] = res.new_loan
+                    all_loans.append(res.new_loan)
+                    logs.append(
+                        f"REFINANCE_APPROVED: {mid} -> {new_loan_id}, external payoff Rs {res.old_balance_netted:,.2f}, "
+                        f"net cash Rs {res.net_cash_to_merchant:,.2f}."
+                    )
+                else:
+                    logs.append(f"REFINANCE_DECLINED: {mid} -> {res.reason}")
 
-        elif cmd == "REPORT":
-            # REPORT | ALL
-            for loan in all_loans:
-                export_merchant_ledger_csv(loan, out_root / f"ledger_{loan.loan_id}_{loan.merchant_id}.csv")
-            perf = format_performance_report(all_loans)
-            ageing = format_portfolio_ageing(all_loans)
-            (out_root / "portfolio_summary.txt").write_text(f"{perf}\n\n{ageing}\n", encoding="utf-8")
-            logs.append("REPORT: Exported all merchant ledgers and portfolio reports.")
+            elif cmd == "REPORT":
+                for loan in all_loans:
+                    export_merchant_ledger_csv(loan, out_root / f"ledger_{loan.loan_id}_{loan.merchant_id}.csv")
+                perf = format_performance_report(all_loans)
+                ageing = format_portfolio_ageing(all_loans)
+                (out_root / "portfolio_summary.txt").write_text(f"{perf}\n\n{ageing}\n", encoding="utf-8")
+                logs.append("REPORT: Exported all merchant ledgers and portfolio reports.")
+
+            else:
+                logs.append(f"ERROR [Line {line_no}]: Unknown command '{cmd}'.")
+
+        except (ValueError, InvalidOperation) as exc:
+            logs.append(f"ERROR [Line {line_no}]: {exc}")
 
     (out_root / "command_execution.log").write_text("\n".join(logs) + "\n", encoding="utf-8")
     return logs
